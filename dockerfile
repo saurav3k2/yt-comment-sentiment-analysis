@@ -12,6 +12,8 @@ RUN pip install -r requirements.txt
 
 RUN python -m nltk.downloader stopwords wordnet
 
+ENV VECTORIZER_PATH=/app/tfidf_vectorizer.pkl
+
 EXPOSE 5000
 
 CMD ["python", "app.py"]

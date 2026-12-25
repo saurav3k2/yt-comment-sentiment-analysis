@@ -2,8 +2,6 @@ import os
 import mlflow
 
 def promote_model():
-# Set your remote tracking URI
-    mlflow.set_tracking_uri("http://ec2-100-30-183-132.compute-1.amazonaws.com:5000/")
 
 
     client = mlflow.MlflowClient()

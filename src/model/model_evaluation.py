@@ -128,7 +128,6 @@ def save_model_info(run_id: str, model_path: str, file_path: str) -> None:
 
 
 def main():
-    mlflow.set_tracking_uri("http://ec2-100-30-183-132.compute-1.amazonaws.com:5000/")
 
     mlflow.set_experiment('Dvc-Pipeline-run')
     root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '../../'))
@@ -155,7 +154,7 @@ def main():
             y_test = test_data['category'].values
 
             # Create a DataFrame for signature inference (using first few rows as an example)
-            input_example = pd.DataFrame(X_test_tfidf.toarray()[:5], columns=vectorizer.get_feature_names_out())  # <--- Added for signature
+            input_example = pd.DataFrame(X_test_tfidf[:5].toarray(), columns=vectorizer.get_feature_names_out())  # <--- Added for signature
 
             # Infer the signature
             signature = infer_signature(input_example, model.predict(X_test_tfidf[:5]))  # <--- Added for signature
@@ -193,7 +192,7 @@ def main():
             # Add important tags
             mlflow.set_tag("model_type", "LightGBM")
             mlflow.set_tag("task", "Sentiment Analysis")
-            mlflow.set_tag("dataset", "YouTube Comments")
+            mlflow.set_tag("dataset", "Reddit sentiment comments")
 
         except Exception as e:
             logger.error(f"Failed to complete model evaluation: {e}")

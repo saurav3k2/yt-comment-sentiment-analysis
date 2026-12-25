@@ -66,14 +66,6 @@ def save_data(train_data:pd.DataFrame, test_data:pd.DataFrame, data_path:str) ->
         logger.error('Unexpected error occured while saving the data: %s',  str(e))
         raise
 
-class preprocess_data:
-    def __init__(self, df):
-        self.df = df
-
-    def some_method(self, *args, **kwargs):
-        raise NotImplementedError
-    
-        
 def main():
     try:
         # load parameters from the params.yaml file in the root directory
@@ -93,7 +85,7 @@ def main():
         save_data(train_data , test_data, data_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'data')   )
     except Exception as e:  
         logger.error("Failed to complete data ingestion: %s", str(e) )
-        print(f"Error: {str(e)}") 
+        raise
 
 
 if __name__ == "__main__":

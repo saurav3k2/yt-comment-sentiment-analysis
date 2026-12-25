@@ -4,8 +4,6 @@ import pickle
 from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
 import mlflow
 
-# Set your remote tracking URI
-mlflow.set_tracking_uri("http://ec2-100-30-183-132.compute-1.amazonaws.com:5000/")
 
 
 @pytest.mark.parametrize("model_name, stage, holdout_data_path, vectorizer_path", [
@@ -29,24 +27,20 @@ def test_model_performance(model_name, stage, holdout_data_path, vectorizer_path
 
         # Load the holdout test data
         holdout_data = pd.read_csv(holdout_data_path)
-        X_holdout_raw = holdout_data.iloc[:, :-1].squeeze()  # Raw text features (assuming text is in the first column)
-        y_holdout = holdout_data.iloc[:, -1]  # Labels
-
-        # Handle NaN values in the text data
-        X_holdout_raw = X_holdout_raw.fillna("")
-
-        # Apply TF-IDF transformation
-        X_holdout_tfidf = vectorizer.transform(X_holdout_raw)
-        X_holdout_tfidf_df = pd.DataFrame(X_holdout_tfidf.toarray(), columns=vectorizer.get_feature_names_out())
-
-        # Predict using the model
-        y_pred_new = model.predict(X_holdout_tfidf_df)
+        texts = holdout_data["clean_comment"].fillna("")
+        y_holdout = holdout_data["category"]
+        names = vectorizer.get_feature_names_out()
+        y_pred_new = []
+        for offset in range(0, len(texts), 128):
+            matrix = vectorizer.transform(texts.iloc[offset:offset + 128])
+            frame = pd.DataFrame(matrix.toarray(), columns=names)
+            y_pred_new.extend(model.predict(frame))
 
         # Calculate performance metrics
         accuracy_new = accuracy_score(y_holdout, y_pred_new)
-        precision_new = precision_score(y_holdout, y_pred_new, average='weighted', zero_division=1)
-        recall_new = recall_score(y_holdout, y_pred_new, average='weighted', zero_division=1)
-        f1_new = f1_score(y_holdout, y_pred_new, average='weighted', zero_division=1)
+        precision_new = precision_score(y_holdout, y_pred_new, average='weighted', zero_division=0)
+        recall_new = recall_score(y_holdout, y_pred_new, average='weighted', zero_division=0)
+        f1_new = f1_score(y_holdout, y_pred_new, average='weighted', zero_division=0)
 
 
         # Define expected thresholds for the performance metrics

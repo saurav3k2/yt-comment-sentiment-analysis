@@ -115,7 +115,7 @@ def main():
         save_data(train_processed_data,test_processed_data, './data')
     except Exception as e:  
         logger.error('Error during data preprocessing: %s', str(e))
-        print(f"Error during data preprocessing: {str(e)}" )
+        raise
         
 if __name__=="__main__":
     main()

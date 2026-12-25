@@ -1,4 +1,9 @@
-# app.py
+"""HTTP service for sentiment predictions and visualizations."""
+
+import os
+import string
+from functools import lru_cache
+from pathlib import Path
 
 import matplotlib
 matplotlib.use('Agg')
@@ -8,56 +13,37 @@ from flask_cors import CORS
 import io
 import matplotlib.pyplot as plt
 from wordcloud import WordCloud
-import mlflow
 import joblib
 import re
 import pandas as pd
 from nltk.corpus import stopwords
 from nltk.stem import WordNetLemmatizer
 import matplotlib.dates as mdates
-import nltk
-
-# Download NLTK data (only runs first time)
-nltk.download('stopwords')
-nltk.download('wordnet')
 
 app = Flask(__name__)
 CORS(app)
 
-# -----------------------------
-# TEXT PREPROCESSING
-# -----------------------------
+@lru_cache(maxsize=1)
+def language_tools():
+    words = set(stopwords.words("english"))
+    return words, WordNetLemmatizer()
+
+
 def preprocess_comment(comment):
-    try:
-        comment = comment.lower().strip()
-        comment = re.sub(r'\n', ' ', comment)
-        comment = re.sub(r'[^A-Za-z0-9\s!?.,]', '', comment)
-
-        stop_words = set(stopwords.words('english')) - {'not', 'but', 'however', 'no', 'yet'}
-        comment = ' '.join([w for w in comment.split() if w not in stop_words])
-
-        lemmatizer = WordNetLemmatizer()
-        comment = ' '.join([lemmatizer.lemmatize(w) for w in comment.split()])
-
-        return comment
-    except:
-        return comment
+    words, lemmatizer = language_tools()
+    text = re.sub(r"[^a-zA-Z0-9\s" + re.escape(string.punctuation) + "]", "", comment.lower().strip())
+    return ' '.join(lemmatizer.lemmatize(w) for w in text.split() if w not in words)
 
 
-# -----------------------------
-# LOAD MODEL + VECTORIZER
-# -----------------------------
+@lru_cache(maxsize=1)
 def load_model_and_vectorizer():
-    mlflow.set_tracking_uri("http://ec2-100-30-183-132.compute-1.amazonaws.com:5000/")
-    model_uri = "models:/yt_chrome_plugin_model/1"
+    import mlflow
 
-    model = mlflow.pyfunc.load_model(model_uri)
-    vectorizer = joblib.load("./tfidf_vectorizer.pkl")
-
-    return model, vectorizer
-
-
-model, vectorizer = load_model_and_vectorizer()
+    # MLflow reads MLFLOW_TRACKING_URI from the environment.
+    uri = os.getenv('MODEL_URI', 'models:/yt_chrome_plugin_model/1')
+    default = Path(__file__).resolve().parents[1] / 'tfidf_vectorizer.pkl'
+    path = Path(os.getenv('VECTORIZER_PATH', str(default)))
+    return mlflow.pyfunc.load_model(uri), joblib.load(path)
 
 
 @app.route('/')
@@ -65,86 +51,64 @@ def home():
     return "Flask API Running ✅"
 
 
-# -----------------------------
-# SAFE PREDICTION FUNCTION
-# -----------------------------
 def predict_comments(comments):
-    preprocessed = [preprocess_comment(c) for c in comments]
+    model, vectorizer = load_model_and_vectorizer()
+    names = list(vectorizer.get_feature_names_out())
+    schema = model.metadata.get_input_schema()
+    expected = [col.name for col in schema.inputs] if schema else names
+    if len(names) != len(expected) or set(names) != set(expected):
+        raise ValueError("The vectorizer vocabulary does not match the model signature")
 
-    # Vectorize
-    transformed = vectorizer.transform(preprocessed)
-
-    # Convert sparse matrix to DataFrame
-    feature_names = vectorizer.get_feature_names_out()
-
-    X_df = pd.DataFrame(
-        transformed.toarray(),
-        columns=feature_names
-    )
-
-    # Align with MLflow schema
-    model_schema = model.metadata.get_input_schema()
-    expected_columns = [col.name for col in model_schema.inputs]
-
-    X_df = X_df.reindex(columns=expected_columns, fill_value=0)
-
-    predictions = model.predict(X_df).tolist()
-    predictions = [str(p) for p in predictions]
-
+    # Bound dense allocation even when the client submits a long discussion.
+    predictions = []
+    for start in range(0, len(comments), 128):
+        batch = [preprocess_comment(c) for c in comments[start:start + 128]]
+        matrix = vectorizer.transform(batch)
+        frame = pd.DataFrame(matrix.toarray(), columns=names)
+        result = model.predict(frame.loc[:, expected])
+        if len(result) != len(batch):
+            raise ValueError("Model returned an unexpected number of predictions")
+        predictions.extend(str(value) for value in result)
     return predictions
 
 
-# -----------------------------
-# PREDICT WITH TIMESTAMPS
-# -----------------------------
+def predict_request(with_timestamps=False):
+    data = request.get_json(silent=True)
+    items = data.get('comments') if isinstance(data, dict) else None
+    if not isinstance(items, list) or not items:
+        return jsonify(error="Provide a non-empty comments array"), 400
+    if with_timestamps:
+        if any(not isinstance(x, dict) or x.get('timestamp') is None for x in items):
+            return jsonify(error="Each comment requires text and timestamp"), 400
+        comments = [x.get('text') for x in items]
+    else:
+        comments = items
+    if any(not isinstance(c, str) or not c.strip() for c in comments):
+        return jsonify(error="Each comment must contain non-blank text"), 400
+
+    try:
+        predictions = predict_comments(comments)
+    except Exception:
+        app.logger.exception("Sentiment prediction failed")
+        return jsonify(error="Prediction unavailable"), 500
+
+    rows = []
+    for i, (text, label) in enumerate(zip(comments, predictions)):
+        row = {"comment": text, "sentiment": label}
+        if with_timestamps:
+            row["timestamp"] = items[i]["timestamp"]
+        rows.append(row)
+    return jsonify(rows)
+
+
 @app.route('/predict_with_timestamps', methods=['POST'])
 def predict_with_timestamps():
-    data = request.json
-    comments_data = data.get('comments')
-
-    if not comments_data:
-        return jsonify({"error": "No comments provided"}), 400
-
-    try:
-        comments = [item['text'] for item in comments_data]
-        timestamps = [item['timestamp'] for item in comments_data]
-
-        predictions = predict_comments(comments)
-
-        response = [
-            {"comment": c, "sentiment": s, "timestamp": t}
-            for c, s, t in zip(comments, predictions, timestamps)
-        ]
-
-        return jsonify(response)
-
-    except Exception as e:
-        return jsonify({"error": f"Prediction failed: {str(e)}"}), 500
+    return predict_request(with_timestamps=True)
 
 
-# -----------------------------
-# PREDICT WITHOUT TIMESTAMP
-# -----------------------------
 @app.route('/predict', methods=['POST'])
 def predict():
-    data = request.json
-    comments = data.get('comments')
-
-    if not comments:
-        return jsonify({"error": "No comments provided"}), 400
-
-    try:
-        predictions = predict_comments(comments)
-
-        response = [
-            {"comment": c, "sentiment": s}
-            for c, s in zip(comments, predictions)
-        ]
-
-        return jsonify(response)
-
-    except Exception as e:
-        return jsonify({"error": f"Prediction failed: {str(e)}"}), 500
+    return predict_request()
 
 
 # -----------------------------
@@ -220,7 +184,7 @@ def generate_trend_graph():
         df.set_index('timestamp', inplace=True)
         df['sentiment'] = df['sentiment'].astype(int)
 
-        monthly = df.resample('M')['sentiment'].value_counts().unstack(fill_value=0)
+        monthly = df.resample('ME')['sentiment'].value_counts().unstack(fill_value=0)
 
         plt.figure(figsize=(10, 5))
 
@@ -242,4 +206,4 @@ def generate_trend_graph():
 
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True)
+    app.run(host='0.0.0.0', port=5000, debug=False)

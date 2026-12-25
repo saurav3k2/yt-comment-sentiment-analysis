@@ -5,8 +5,6 @@ import mlflow
 import logging
 import os
 
-# Set up MLflow tracking URI
-mlflow.set_tracking_uri("http://ec2-100-30-183-132.compute-1.amazonaws.com:5000/")
 
 # logging configuration
 logger = logging.getLogger('model_registration')

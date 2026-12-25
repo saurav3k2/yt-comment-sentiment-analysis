@@ -1,22 +1,27 @@
 name: CICD Pipeline
 
-on: push
+on:
+  push:
+    branches: [master]
 
 jobs:
   model-deployment:
+    if: github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
+    env:
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v2
+        uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
       - name: Cache pip dependencies
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
@@ -26,6 +31,14 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
+
+      - name: Test prediction contract offline
+        run: python -m unittest discover -s tests -p test_prediction_contract.py
+
+      - name: Verify tracking configuration and install language data
+        run: |
+          test -n "$MLFLOW_TRACKING_URI" || { echo "Set MLFLOW_TRACKING_URI before deployment"; exit 1; }
+          python -m nltk.downloader stopwords wordnet
 
       - name: Run pipeline
         env:
@@ -50,7 +63,7 @@ jobs:
 
       - name: Add changes to Git
         run: |
-          git add .
+          git add dvc.lock
 
       - name: Commit changes
         if: ${{ github.actor != 'github-actions[bot]' }}
@@ -92,18 +105,19 @@ jobs:
         run: |
           pytest scripts/test_model_performance.py
 
-      - name: Promote model to production
+      - name: Start Flask with the staged model
         if: success()
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: us-east-1
         run: |
-          nohup python flask_app/app.py &
+          MODEL_URI=models:/yt_chrome_plugin_model/Staging nohup python flask_app/app.py > /tmp/flask.log 2>&1 &
+          curl --retry 20 --retry-connrefused --retry-delay 1 --fail http://127.0.0.1:5000/
 
       - name: Run Flask API test
         run: |
-          python scripts/test_flask_api.py
+          pytest -q scripts/test_flask_api.py
           
 
       - name: Login to AWS ECR
@@ -116,7 +130,7 @@ jobs:
       - name: Build Docker image
         if: success()
         run: |
-          docker build -t yt-chrome-plugin .
+          docker build -f dockerfile -t yt-chrome-plugin .
 
       - name: Tag Docker image
         if: success()
